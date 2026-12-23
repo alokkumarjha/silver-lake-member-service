@@ -32,6 +32,7 @@ Ingest requests are limited to 1,000 records. List and worklist page sizes are l
 | `GET /v1/care-managers/{care_manager_id}/worklist` | Paginated prioritized call list |
 | `POST /v1/outcomes` | Persist `{ "member_key": "...", "care_manager_id": "...", "outcome": "...", "details": {} }` |
 | `GET /v1/outcomes?member_key=...` | Read recent outcomes |
+| `GET /v1/exports/sms` | Download a tenant-scoped minimum-field CSV; requires `X-Export-Token` |
 
 Search text is sent in a POST body, not a URL. Do not put member details or PHI in URLs or logs. Application logs do not include request payloads.
 
@@ -43,7 +44,7 @@ Run the automated service tests:
 mvn test
 ```
 
-The tests use temporary SQLite databases and cover replay idempotency, tenant isolation, late-event ordering, and synthetic identity alias normalization.
+The tests use temporary SQLite databases and cover replay idempotency, tenant isolation, late-event ordering, synthetic identity alias normalization, SMS opt-out/deceased/missing-consent exclusions, and combined GSD/EED rows.
 
 To exercise the HTTP API locally, start the app in one terminal, then run these commands in another. This example uses only fictional data:
 
@@ -61,6 +62,36 @@ curl -i -H 'X-Tenant-ID: demo-plan' 'http://localhost:8080/v1/care-managers/cm-1
 ```
 
 The ingest response includes `member_key`. Use it to call `GET /v1/members/{member_key}`, then POST an outcome to `/v1/outcomes` and verify it with `GET /v1/outcomes?member_key={member_key}`. A different tenant ID should not see the demo member.
+
+## Nightly SMS export (Stage 3)
+
+The vendor pulls `GET /v1/exports/sms` nightly with `X-Tenant-ID` and `X-Export-Token`. Set `SMS_EXPORT_TOKEN` in the service environment before enabling vendor access; if it is unset, the export returns 503, and a wrong token returns 401. The response is UTF-8 CSV with exactly these columns: `member_key,first_name,phone,preferred_language,message_code`. It reads existing golden records and does not change ingest, merge, or existing API behavior. Responses include `Cache-Control: no-store` and an attachment filename.
+
+The row grain is one row per eligible member per export, so a member with both reminders does not receive two rows that night. `message_code` is `GSD`, `EED`, or `GSD_EED` when both measures are open. **The vendor must configure a single combined-reminder template for `GSD_EED` before Monday. Until that template is confirmed, combined rows will not produce a send; we deliberately do not split them into two texts.** Measure codes are read from an open-gap string or from `open_gaps`, `care_gaps`, `open_measures`, or `measure_gaps` entries containing `measure_code`, `code`, or `measure`. Other codes are ignored.
+
+Eligibility requires `contact_prefs.do_not_contact` to be an explicit boolean `false`, a non-deceased `enrollment_status`, non-empty `first_name`, `phone`, and `preferred_language`, and at least one open GSD/EED measure. True, missing, or malformed `do_not_contact` values are suppressed. The consent assumption is that an explicit false in this compliance-owned preference field means the member is eligible for the approved SMS program; the field is not a substitute for establishing consent policy. Missing or malformed consent data is suppressed, which fails closed and prevents unknown-consent records from leaving the service. Compliance should confirm that `false` is the approved eligibility signal before the first vendor pull.
+
+To exercise the export locally, start the service with a local test token:
+
+```bash
+SMS_EXPORT_TOKEN='use-a-local-test-secret' PORT=8080 \
+  java -jar target/member-service-0.1.0.jar server config.yml
+```
+
+In another terminal, ingest one fictional eligible member and pull the file:
+
+```bash
+curl -i -X POST http://localhost:8080/v1/ingest/members \
+  -H 'Content-Type: application/json' -H 'X-Tenant-ID: demo-plan' \
+  -d '{"source":"sms-demo","records":[{"source_record_id":"sms-demo-1","event_time":"2026-12-23T10:00:00Z","first_name":"Asha","last_name":"Rao","date_of_birth":"1980-01-02","phone":"+15550000001","preferred_language":"en","contact_prefs":{"do_not_contact":false},"open_gaps":[{"measure_code":"GSD"},{"measure_code":"EED"}],"enrollment_status":"active"}]}'
+
+curl -i -H 'X-Tenant-ID: demo-plan' -H 'X-Export-Token: use-a-local-test-secret' \
+  http://localhost:8080/v1/exports/sms
+```
+
+The CSV should contain a single Asha row with message code `GSD_EED`.
+
+On Render, add `SMS_EXPORT_TOKEN` as a secret environment variable and redeploy. To switch off the export, remove the variable and redeploy; the route returns 503. To roll back the whole code change, deploy the prior commit from Render's Deploys page. The caller supplies the token in a header, not a query string, so it is not embedded in URLs.
 
 ## Deployment
 

@@ -260,6 +260,35 @@ public final class MemberService {
         return result;
     }
 
+    /** CSV contains only the vendor-approved fields, one row per eligible member. */
+    public String smsExportCsv(String tenantId) throws SQLException {
+        StringBuilder csv = new StringBuilder("member_key,first_name,phone,preferred_language,message_code\n");
+        String sql = "SELECT member_key, payload FROM golden_members WHERE tenant_id=? AND (enrollment_status IS NULL OR LOWER(TRIM(enrollment_status))<>'deceased') ORDER BY member_key";
+        try (Connection connection = database.connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, tenantId);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    Map<String, Object> member;
+                    try { member = mapper.readValue(rows.getString("payload"), MAP_TYPE); }
+                    catch (Exception exception) { continue; }
+                    if (!smsContactAllowed(member)) continue;
+                    String firstName = nonBlankText(member.get("first_name"));
+                    String phone = nonBlankText(member.get("phone"));
+                    String language = nonBlankText(member.get("preferred_language"));
+                    if (firstName == null || phone == null || language == null) continue;
+                    String messageCode = smsMessageCode(member);
+                    if (messageCode == null) continue;
+                    csv.append(csvCell(rows.getString("member_key"))).append(',')
+                            .append(csvCell(firstName)).append(',')
+                            .append(csvCell(phone)).append(',')
+                            .append(csvCell(language)).append(',')
+                            .append(csvCell(messageCode)).append('\n');
+                }
+            }
+        }
+        return csv.toString();
+    }
+
     private long count(String sql, String tenantId) throws SQLException {
         try (Connection connection = database.connection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, tenantId);
@@ -357,7 +386,13 @@ public final class MemberService {
 
     private static String string(Object value) { return value == null ? null : value.toString(); }
 
-    private static Object first(Map<String, Object> map, String... keys) {
+    private static String nonBlankText(Object value) {
+        if (value == null) return null;
+        String text = value.toString().trim();
+        return text.isEmpty() ? null : text;
+    }
+
+    private static Object first(Map<?, ?> map, String... keys) {
         for (String key : keys) if (map.get(key) != null) return map.get(key);
         return null;
     }
@@ -433,6 +468,43 @@ public final class MemberService {
     private static boolean doNotContact(Map<String, Object> record) {
         Object prefs = record.get("contact_prefs");
         return prefs instanceof Map<?, ?> map && Boolean.TRUE.equals(((Map<String, Object>) map).get("do_not_contact"));
+    }
+
+    private static boolean smsContactAllowed(Map<String, Object> record) {
+        Object value = record.get("contact_prefs");
+        if (!(value instanceof Map<?, ?> prefs)) return false;
+        // Fail closed: only an explicit false is eligible. Missing/malformed consent data is suppressed.
+        return Boolean.FALSE.equals(prefs.get("do_not_contact"));
+    }
+
+    private static String smsMessageCode(Map<String, Object> record) {
+        Object value = first(record, "open_gaps", "care_gaps", "open_measures", "measure_gaps");
+        List<?> gaps = value instanceof List<?> list ? list : value instanceof String text ? List.of(text) : List.of();
+        java.util.Set<String> measures = new java.util.TreeSet<>();
+        for (Object gap : gaps) {
+            if (gap instanceof Map<?, ?> map) {
+                Object status = map.get("status");
+                if (Boolean.FALSE.equals(map.get("is_open")) || map.get("closed_at") != null
+                        || status != null && List.of("closed", "completed", "met", "satisfied").contains(status.toString().trim().toLowerCase(Locale.ROOT))) continue;
+                Object code = first(map, "measure_code", "code", "measure");
+                if (code != null) addSmsMeasure(measures, code.toString());
+            } else if (gap != null) {
+                addSmsMeasure(measures, gap.toString());
+            }
+        }
+        if (measures.isEmpty()) return null;
+        if (measures.contains("GSD") && measures.contains("EED")) return "GSD_EED";
+        return measures.contains("GSD") ? "GSD" : "EED";
+    }
+
+    private static void addSmsMeasure(java.util.Set<String> measures, String value) {
+        String normalized = value.trim().toUpperCase(Locale.ROOT);
+        if (normalized.matches(".*\\bGSD\\b.*")) measures.add("GSD");
+        if (normalized.matches(".*\\bEED\\b.*")) measures.add("EED");
+    }
+
+    private static String csvCell(String value) {
+        return "\"" + value.replace("\"", "\"\"").replace("\r", "").replace("\n", "") + "\"";
     }
 
     private static Map<String, Object> page(List<Map<String, Object>> items, int page, int pageSize, long total) {

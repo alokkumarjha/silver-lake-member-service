@@ -36,6 +36,7 @@ public class SilverLakeApplication extends Application<ServiceConfiguration> {
         ObjectMapper mapper = environment.getObjectMapper();
         MemberService service = new MemberService(database, mapper);
         environment.jersey().register(new MemberResource(service));
+        environment.jersey().register(new SmsExportResource(service, System.getenv("SMS_EXPORT_TOKEN")));
         environment.jersey().register(new HealthResource(database));
         environment.healthChecks().register("database", new DatabaseHealthCheck(database));
     }
