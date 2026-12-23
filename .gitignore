@@ -1,8 +1,9 @@
-.venv/
-__pycache__/
-.pytest_cache/
-*.py[cod]
-.env
+target/
 *.db
+*.db-shm
+*.db-wal
+.env
+.idea/
+.vscode/
+*.iml
 data/
-
