@@ -1,13 +1,11 @@
 package com.silverlake.members;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.dropwizard.core.Application;
 import io.dropwizard.core.setup.Bootstrap;
 import io.dropwizard.core.setup.Environment;
 import io.dropwizard.lifecycle.Managed;
 
-import java.util.Map;
 
 public class SilverLakeApplication extends Application<ServiceConfiguration> {
     public static void main(String[] args) throws Exception {
@@ -36,14 +34,8 @@ public class SilverLakeApplication extends Application<ServiceConfiguration> {
         });
 
         ObjectMapper mapper = environment.getObjectMapper();
-        Map<String, String> tenantKeys = Map.of();
-        String rawKeys = System.getenv("TENANT_API_KEYS");
-        if (rawKeys != null && !rawKeys.isBlank()) {
-            tenantKeys = mapper.readValue(rawKeys, new TypeReference<>() { });
-        }
-        boolean production = "production".equalsIgnoreCase(System.getenv().getOrDefault("APP_ENV", "development"));
         MemberService service = new MemberService(database, mapper);
-        environment.jersey().register(new MemberResource(service, tenantKeys, production));
+        environment.jersey().register(new MemberResource(service));
         environment.jersey().register(new HealthResource(database));
         environment.healthChecks().register("database", new DatabaseHealthCheck(database));
     }

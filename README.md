@@ -15,12 +15,7 @@ The service currently uses SQLite at `./silver_lake.db`. Set `DATABASE_URL` to c
 
 ## API
 
-Every data request requires `X-Tenant-ID`; all database reads and writes are tenant-scoped. In development, no API key is required. In production, set `APP_ENV=production` and `TENANT_API_KEYS` to a JSON object of tenant IDs and secrets, then send the matching secret in `X-Tenant-Key`. For example:
-
-```bash
-APP_ENV=production
-TENANT_API_KEYS='{"demo-plan":"replace-with-a-long-random-secret"}'
-```
+Every data request requires `X-Tenant-ID`; all database reads and writes are tenant-scoped. This version does not implement API-key authentication.
 
 Ingest requests are limited to 1,000 records. List and worklist page sizes are limited to 100.
 
