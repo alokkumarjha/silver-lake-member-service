@@ -11,7 +11,7 @@ mvn package
 PORT=8080 java -jar target/member-service-0.1.0.jar server config.yml
 ```
 
-The default database is SQLite at `./silver_lake.db`. For PostgreSQL, set `DATABASE_URL` to a JDBC URL (`jdbc:postgresql://host:5432/db`) or a `postgres://user:password@host:5432/db?sslmode=require` URL. The app uses `PORT` for its HTTP listener; locally it defaults to 8080. Dropwizard's admin listener defaults to 8081.
+The service currently uses SQLite at `./silver_lake.db`. Set `DATABASE_URL` to choose a different SQLite file path. The app uses `PORT` for its HTTP listener; locally it defaults to 8080. Dropwizard's admin listener defaults to 8081.
 
 ## API
 
@@ -71,7 +71,7 @@ The ingest response includes `member_key`. Use it to call `GET /v1/members/{memb
 
 The service is deployed at [https://silver-lake-member-service.onrender.com](https://silver-lake-member-service.onrender.com). Render health checks can use `/health/ready`; `/health/live` and `/health/ready` have both returned successful responses. The API was smoke-tested on Render for member ingest, duplicate replay, status, prioritized worklist, and outcome persistence using synthetic data.
 
-Render builds the Dockerfile in this repository. It supplies `PORT`, so no manual `PORT` setting is needed there. For a quick smoke deployment, the app can use its default SQLite file, but Render's default filesystem is ephemeral and the data can be lost on restart or redeploy. For persistent data, provision PostgreSQL and set `DATABASE_URL`, `APP_ENV=production`, and `TENANT_API_KEYS` as Render environment variables/secrets. Do not commit secrets to this repository.
+Render builds the Dockerfile in this repository. It supplies `PORT`, so no manual `PORT` setting is needed there. The deployed service currently uses SQLite. Render's default filesystem is ephemeral, so the SQLite data can be lost on restart or redeploy. Do not treat this deployment as durable storage. Do not commit secrets to this repository.
 
 ## Assumptions and known limits
 
@@ -83,7 +83,7 @@ Render builds the Dockerfile in this repository. It supplies `PORT`, so no manua
 
 ## Architecture note (≤300 words)
 
-The Dropwizard API is stateless. PostgreSQL stores tenant-scoped golden records, source events, outcomes, and ingest counters; SQLite keeps local setup simple. Every query includes tenant ID, and unique event keys make retries safe. The current version handles bounded batches synchronously to keep the initial deployment small. At 5M members per tenant, validate then enqueue batches in a durable queue partitioned by tenant, with bounded workers and backpressure. Retry transient failures with exponential backoff and jitter; route invalid records to a dead-letter store with opaque error codes. Keep idempotency keys stable across retries. PostgreSQL gives transactional updates, uniqueness, and indexed lookups with one managed store; the trade-off is that substring search and large worklists need deliberate indexing and query plans. Add tenant/member and manager/risk/gap indexes, then measure before adding read replicas or a dedicated search index. The source files only demonstrate paginated snapshots and recent claims; if the source has no incremental feed, report freshness as unmet and serve the last successful snapshot while investigating an approved delta mechanism.
+The Dropwizard API uses SQLite for the current small, single-instance deployment. Every query includes tenant ID, and unique event keys make retries safe. SQLite keeps setup simple and has low operational overhead, but its single-writer model and Render's ephemeral filesystem make this deployment unsuitable for durable, horizontally scaled workloads. At 5M members per tenant, move to a durable managed relational store, validate then enqueue batches in a durable queue partitioned by tenant, and use bounded workers with backpressure. Retry transient failures with exponential backoff and jitter; route invalid records to a dead-letter store with opaque error codes. Keep idempotency keys stable across retries. Add tenant/member and manager/risk/gap indexes, then measure before adding read replicas or a dedicated search index. The source files only demonstrate paginated snapshots and recent claims; if the source has no incremental feed, report freshness as unmet and serve the last successful snapshot while investigating an approved delta mechanism.
 
 ## AI-use note
 
