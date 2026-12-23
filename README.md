@@ -1,50 +1,90 @@
 # Silver Lake member service
 
-Backend-only Java 17 / Dropwizard service for ingesting synthetic Silver Lake exports, maintaining tenant-scoped golden member records, and serving care-manager APIs.
+Backend-only Java 17 / Dropwizard API for ingesting synthetic Silver Lake member exports, maintaining tenant-scoped golden records, and serving care-manager workflows.
 
 ## Run locally
 
+Requirements: JDK 17 or newer and Maven 3.9+.
+
 ```bash
-mvn -DskipTests package
-java -jar target/member-service-0.1.0.jar server config.yml
+mvn package
+PORT=8080 java -jar target/member-service-0.1.0.jar server config.yml
 ```
 
-The default database is `./silver_lake.db` (SQLite). Set `DATABASE_URL` to a PostgreSQL JDBC URL or `postgres://user:password@host:5432/database?sslmode=require` for deployment. Set `PORT` for the application listener. The admin listener defaults to 8081.
+The default database is SQLite at `./silver_lake.db`. For PostgreSQL, set `DATABASE_URL` to a JDBC URL (`jdbc:postgresql://host:5432/db`) or a `postgres://user:password@host:5432/db?sslmode=require` URL. The app uses `PORT` for its HTTP listener; locally it defaults to 8080. Dropwizard's admin listener defaults to 8081.
 
 ## API
 
-All data routes require `X-Tenant-ID`. For production, configure `APP_ENV=production` and `TENANT_API_KEYS` as a JSON object mapping tenant IDs to secrets; send each secret in `X-Tenant-Key`. Local development can omit keys. Requests are bounded to 1,000 records and pages to 100 rows.
-
-- `GET /health/live`, `GET /health/ready`
-- `GET /admin/status` returns aggregate counts and last ingest run.
-- `POST /v1/ingest/members` accepts `{ "source": "eligibility", "records": [...] }`.
-- `POST /v1/ingest/claims` accepts claim records with `claim_id`, `id` or `claim_number`.
-- `GET /v1/members/{member_key}` and `GET /v1/members?page=1&page_size=25`
-- `POST /v1/members/search` accepts `{ "q": "...", "page": 1, "page_size": 25 }`; search values stay out of URLs.
-- `GET /v1/care-managers/{care_manager_id}/worklist?page=1&page_size=25`
-- `POST /v1/outcomes` persists `{ "member_key": "...", "care_manager_id": "...", "outcome": "...", "details": {} }`; `GET /v1/outcomes` reads recent outcomes.
-
-## Build and deploy
+Every data request requires `X-Tenant-ID`; all database reads and writes are tenant-scoped. In development, no API key is required. In production, set `APP_ENV=production` and `TENANT_API_KEYS` to a JSON object of tenant IDs and secrets, then send the matching secret in `X-Tenant-Key`. For example:
 
 ```bash
-docker build -t silver-lake-member-service .
-docker run --rm -p 8080:8080 -e DATABASE_URL=jdbc:sqlite:/tmp/silver-lake.db silver-lake-member-service
+APP_ENV=production
+TENANT_API_KEYS='{"demo-plan":"replace-with-a-long-random-secret"}'
 ```
 
-Use a managed PostgreSQL database for persistent deployment, and set `DATABASE_URL`, `APP_ENV=production`, and `TENANT_API_KEYS` through the host's secret manager. Configure the host to route its assigned `PORT` to the app. `/health/ready` checks database connectivity. Do not place member details in URLs or logs; application logs contain no request payloads.
+Ingest requests are limited to 1,000 records. List and worklist page sizes are limited to 100.
 
-## Assumptions and data issues
+| Method and path | Purpose |
+| --- | --- |
+| `GET /health/live` | Process liveness |
+| `GET /health/ready` | Database readiness |
+| `GET /admin/status` | Tenant aggregate counts and most recent ingest run |
+| `POST /v1/ingest/members` | Ingest member records: `{ "source": "eligibility", "records": [...] }` |
+| `POST /v1/ingest/claims` | Ingest claims with `claim_id`, `id`, or `claim_number` |
+| `GET /v1/members/{member_key}` | Fetch one golden record |
+| `GET /v1/members?page=1&page_size=25` | Paginated member list |
+| `POST /v1/members/search` | Search with body `{ "q": "...", "page": 1, "page_size": 25 }` |
+| `GET /v1/care-managers/{care_manager_id}/worklist` | Paginated prioritized call list |
+| `POST /v1/outcomes` | Persist `{ "member_key": "...", "care_manager_id": "...", "outcome": "...", "details": {} }` |
+| `GET /v1/outcomes?member_key=...` | Read recent outcomes |
 
-- A source record ID is taken from `source_record_id`, `source_member_id`, `record_id`, or `id`; if absent, a deterministic payload hash is used. Identity uses an explicit `member_key` when present, otherwise normalized name and DOB. A few common first-name aliases are normalized. This is a synthetic-data shortcut, not safe production fuzzy matching; ambiguous identity matches need a review queue.
-- A missing event time is treated as the Unix epoch. The newest event replaces the golden payload; older events remain in the source-event history but cannot overwrite it. Exact source event semantics and tie-breaking should be confirmed with the API owner.
-- Replays are idempotent by tenant, source, record ID, and event time. Claim replay keys are tenant, source, and claim ID.
-- Worklists exclude do-not-contact and deceased members, then sort by open gap count, risk tier, no prior contact, oldest contact, and stable key. Confirm the business priority order and source field meanings with operations.
-- Incremental source changes are not documented in the supplied API files. Do not promise a 15-minute freshness target until a change cursor, delta endpoint, or webhook is confirmed; until then, expose last successful ingest time and serve the latest known golden record.
+Search text is sent in a POST body, not a URL. Do not put member details or PHI in URLs or logs. Application logs do not include request payloads.
+
+## Test
+
+Run the automated service tests:
+
+```bash
+mvn test
+```
+
+The tests use temporary SQLite databases and cover replay idempotency, tenant isolation, late-event ordering, and synthetic identity alias normalization.
+
+To exercise the HTTP API locally, start the app in one terminal, then run these commands in another. This example uses only fictional data:
+
+```bash
+curl -i http://localhost:8080/health/live
+curl -i http://localhost:8080/health/ready
+
+curl -i -X POST http://localhost:8080/v1/ingest/members \
+  -H 'Content-Type: application/json' -H 'X-Tenant-ID: demo-plan' \
+  -d '{"source":"eligibility","records":[{"source_record_id":"demo-1","event_time":"2026-12-20T10:00:00Z","first_name":"Asha","last_name":"Rao","date_of_birth":"1980-01-02","risk_tier":"high","open_gaps":2,"care_manager_id":"cm-1","enrollment_status":"active"}]}'
+
+# Repeat the same POST: expect accepted=0 and duplicates=1.
+curl -i -H 'X-Tenant-ID: demo-plan' 'http://localhost:8080/admin/status'
+curl -i -H 'X-Tenant-ID: demo-plan' 'http://localhost:8080/v1/care-managers/cm-1/worklist'
+```
+
+The ingest response includes `member_key`. Use it to call `GET /v1/members/{member_key}`, then POST an outcome to `/v1/outcomes` and verify it with `GET /v1/outcomes?member_key={member_key}`. A different tenant ID should not see the demo member.
+
+## Deployment
+
+The service is deployed at [https://silver-lake-member-service.onrender.com](https://silver-lake-member-service.onrender.com). Render health checks can use `/health/ready`; `/health/live` and `/health/ready` have both returned successful responses. The API was smoke-tested on Render for member ingest, duplicate replay, status, prioritized worklist, and outcome persistence using synthetic data.
+
+Render builds the Dockerfile in this repository. It supplies `PORT`, so no manual `PORT` setting is needed there. For a quick smoke deployment, the app can use its default SQLite file, but Render's default filesystem is ephemeral and the data can be lost on restart or redeploy. For persistent data, provision PostgreSQL and set `DATABASE_URL`, `APP_ENV=production`, and `TENANT_API_KEYS` as Render environment variables/secrets. Do not commit secrets to this repository.
+
+## Assumptions and known limits
+
+- A source ID comes from `source_record_id`, `source_member_id`, `record_id`, or `id`; absent IDs use a deterministic payload hash. Identity uses explicit `member_key` where available, otherwise normalized name and DOB with a few common first-name aliases. This synthetic shortcut is not production fuzzy matching; ambiguous candidates need manual review.
+- Missing event times are treated as the Unix epoch. Newer events replace the golden payload; older events are retained as source events without overwriting the golden record. Replays are keyed by tenant, source, source record ID, and event time. Claim replays use tenant, source, and claim ID.
+- Worklists exclude do-not-contact and deceased members, then sort by open-gap count, risk tier, no prior contact, oldest contact, and stable key. Confirm priority rules and source field semantics with operations.
+- The supplied API materials show paginated snapshots and recent claims, but no incremental member cursor or delta endpoint. Do not claim a 15-minute freshness target until a delta mechanism is confirmed. Expose the last successful ingest time and serve the most recent known golden record in the meantime.
+- The first version processes bounded batches synchronously. There is no worklist UI. Search is a simple substring query and needs a dedicated index/strategy at larger scale.
 
 ## Architecture note (≤300 words)
 
 The Dropwizard API is stateless. PostgreSQL stores tenant-scoped golden records, source events, outcomes, and ingest counters; SQLite keeps local setup simple. Every query includes tenant ID, and unique event keys make retries safe. The current version handles bounded batches synchronously to keep the initial deployment small. At 5M members per tenant, validate then enqueue batches in a durable queue partitioned by tenant, with bounded workers and backpressure. Retry transient failures with exponential backoff and jitter; route invalid records to a dead-letter store with opaque error codes. Keep idempotency keys stable across retries. PostgreSQL gives transactional updates, uniqueness, and indexed lookups with one managed store; the trade-off is that substring search and large worklists need deliberate indexing and query plans. Add tenant/member and manager/risk/gap indexes, then measure before adding read replicas or a dedicated search index. The source files only demonstrate paginated snapshots and recent claims; if the source has no incremental feed, report freshness as unmet and serve the last successful snapshot while investigating an approved delta mechanism.
 
-## Tests
+## AI-use note
 
-`mvn test` runs tests for idempotent replay, tenant isolation, late-event ordering, and alias identity normalization.
+I used Codex to help scaffold the Dropwizard endpoints, persistence logic, tests, and documentation. I checked the implementation against the brief, ran the automated tests, and exercised ingest, replay, worklist, and outcome endpoints on the deployed service with synthetic data. I rejected an assumption that the source supports incremental member changes after checking the supplied quickstart and metadata; they show pagination and recent claims, but no delta cursor. I made and reviewed the choices for tenant scoping, event-time merge behavior, and the deployment setup.
